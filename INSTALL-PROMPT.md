@@ -24,7 +24,10 @@ Các bước:
 5. Hỏi tôi có API key OpenAI (hoặc nhà cung cấp OpenAI-compatible) không:
    - Có → ghi vào file .env của repo: LONGBRAIN_API_KEY=... (và LONGBRAIN_API_HOST nếu không phải OpenAI). KHÔNG in key ra màn hình, không ghi key vào chỗ nào khác.
    - Không → bỏ qua, hệ thống vẫn chạy với keyword search.
-6. Báo tôi kết quả từng bước, rồi dặn tôi: thoát hẳn Claude Code và mở lại, gõ /mcp xem "longbrain" đã connected, sau đó hỏi "gọi vault_stats" để xác nhận.
+6. Cài Obsidian để tôi xem bộ não dạng sơ đồ: chạy `node scripts/setup-obsidian.js` trong thư mục repo. Script tự cài Obsidian (winget / brew / flatpak), đăng ký thư mục "AI Knowledge Build" làm vault, tô màu Graph view và mở Obsidian lên.
+   - Nếu báo "Obsidian đang mở" → nhắc tôi đóng hẳn Obsidian rồi chạy lại.
+   - Nếu không tự cài được → đưa tôi link https://obsidian.md/download, chờ tôi cài xong rồi chạy lại script.
+7. Báo tôi kết quả từng bước, rồi dặn tôi: thoát hẳn Claude Code và mở lại, gõ /mcp xem "longbrain" đã connected, sau đó hỏi "gọi vault_stats" để xác nhận. Trong Obsidian bấm Ctrl/Cmd + G để xem Graph.
 ```
 
 ---
@@ -37,4 +40,4 @@ Thử nói với Claude:
 - `Bắt đầu dự án mới` → Claude tự tạo hồ sơ dự án trong vault
 - Làm việc bình thường — Claude tự tra cứu bài học cũ trước mỗi tin nhắn và tự lưu bài học mới khi fix được lỗi.
 
-Vault (bộ não) của bạn nằm ở `<thư mục repo>/AI Knowledge Build/` — mở bằng Obsidian để xem dạng sơ đồ nếu thích.
+Vault (bộ não) của bạn nằm ở `<thư mục repo>/AI Knowledge Build/` và đã mở sẵn trong Obsidian. Càng dùng Claude nhiều, Graph view càng dày: đỏ = Never Again, xanh lá = bài học, xanh dương = dự án, cam = quyết định, vàng = ý tưởng.

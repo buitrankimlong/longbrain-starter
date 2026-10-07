@@ -35,6 +35,7 @@ longbrain/
 │   └── 35-DECISIONS/      Quyết định kỹ thuật kèm lý do
 ├── templates/global-CLAUDE.md   Quy tắc bắt Claude dùng Longbrain ở mọi project
 ├── scripts/install.js     Bộ cài (Windows/macOS/Linux)
+├── scripts/setup-obsidian.js  Cài Obsidian + mở vault
 └── scripts/smoke-test.js  Kiểm tra server hoạt động
 ```
 
@@ -59,6 +60,16 @@ Bộ cài sẽ (luôn backup `*.bak-<thời gian>` trước khi sửa, chạy l�
 7. Chạy smoke test
 
 Sau đó **thoát hẳn và mở lại Claude Code**, gõ `/mcp` để thấy `longbrain` connected.
+
+## Xem bộ não bằng Obsidian
+
+Không bắt buộc (Claude đọc thẳng file Markdown), nhưng rất đáng có để tự xem và sửa ghi chú, xem Graph view:
+
+```bash
+node scripts/setup-obsidian.js
+```
+
+Script sẽ cài Obsidian nếu chưa có (winget / brew / flatpak), đăng ký `AI Knowledge Build/` làm vault, tô màu graph (đỏ = Never Again, xanh lá = Learnings, xanh dương = Projects, cam = Decisions, vàng = Ideas) rồi mở lên. Cần đóng Obsidian trước khi chạy; file `obsidian.json` được backup trước khi sửa.
 
 ## Semantic search (tuỳ chọn)
 
