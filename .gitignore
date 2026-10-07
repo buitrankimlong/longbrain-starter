@@ -1,0 +1,19 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+.obsidian/
+
+# Dữ liệu cá nhân sinh ra khi dùng
+mcp-server/longbrain.db
+mcp-server/longbrain.db-shm
+mcp-server/longbrain.db-wal
+.claude/audit/
+.claude/checkpoints/
+
+# Bí mật
+.env
+mcp-server/.env
+.claude/vault.key
+.claude/credentials.vault.json
+.claude/settings.local.json

@@ -1,0 +1,115 @@
+# Longbrain — Bộ não thứ 2 cho Claude Code
+
+> Claude nhớ mọi thứ bạn đã học, đã build, đã fix — xuyên suốt mọi project.
+
+**Cài nhanh nhất:** mở [INSTALL-PROMPT.md](INSTALL-PROMPT.md), copy prompt và dán vào Claude Code. AI tự cài cho bạn.
+
+---
+
+## Longbrain giải quyết gì?
+
+| Không có Longbrain | Có Longbrain |
+|---|---|
+| Mỗi project mới phải giải thích lại từ đầu | Claude tự tìm dự án tương tự đã làm và dùng làm mẫu |
+| Bug đã fix rồi vẫn gặp lại ở project khác | Trước mỗi tin nhắn, hook tự tìm bài học cũ liên quan |
+| Research xong không có chỗ lưu | Kiến thức lưu thành Markdown có cấu trúc, tìm lại được |
+| Lỗi nghiêm trọng lặp lại | Danh sách **Never Again** được nhắc ở mọi phiên |
+
+## Thành phần
+
+```
+longbrain/
+├── mcp-server/            MCP server Node.js (31 tools) + SQLite (FTS5 + sqlite-vec)
+├── .claude/hooks/         4 hooks tự động
+│   ├── longbrain-context.js    UserPromptSubmit: tìm kiến thức liên quan, inject Never Again, gợi ý skill/agent
+│   ├── longbrain-pretool.js    PreToolUse: chặn/cảnh báo lệnh nguy hiểm (rm -rf /, reset --hard...)
+│   ├── longbrain-autosave.js   PostToolUse: tự lưu lệnh Bash phức tạp chạy thành công
+│   └── longbrain-stop-hook.js  Stop: đọc transcript, đúc kết bài học của phiên
+├── .claude/agents/        15 agents (planner, code reviewers, deep-researcher, retrospective...)
+├── AI Knowledge Build/    VAULT — bộ não của bạn (ban đầu trống)
+│   ├── 00-NEVER-AGAIN/    Lỗi nghiêm trọng, cảnh báo đỏ vĩnh viễn
+│   ├── 01..20-*/          Kiến thức theo chủ đề
+│   ├── 30-PROJECTS/       Dự án + blueprint
+│   ├── 31-JOURNAL/        Nhật ký tiến độ
+│   ├── 32-LEARNINGS/      Bài học đúc kết (quý nhất)
+│   └── 35-DECISIONS/      Quyết định kỹ thuật kèm lý do
+├── templates/global-CLAUDE.md   Quy tắc bắt Claude dùng Longbrain ở mọi project
+├── scripts/install.js     Bộ cài (Windows/macOS/Linux)
+└── scripts/smoke-test.js  Kiểm tra server hoạt động
+```
+
+## Cài thủ công
+
+Yêu cầu: Node.js 18+, git, Claude Code.
+
+```bash
+git clone https://github.com/buitrankimlong/longbrain-starter.git ~/longbrain   # Windows: C:\longbrain
+cd ~/longbrain
+node scripts/install.js
+```
+
+Bộ cài sẽ (luôn backup `*.bak-<thời gian>` trước khi sửa, chạy lại nhiều lần vẫn an toàn):
+
+1. `npm install` cho MCP server
+2. Tạo `.env` từ `.env.example`
+3. Chèn khối quy tắc Longbrain vào đầu `~/.claude/CLAUDE.md` (giữ nguyên nội dung cũ)
+4. Đăng ký 4 hooks vào `~/.claude/settings.json`
+5. Đăng ký MCP server `longbrain` (scope user)
+6. Copy agents vào `~/.claude/agents` (không ghi đè agent trùng tên)
+7. Chạy smoke test
+
+Sau đó **thoát hẳn và mở lại Claude Code**, gõ `/mcp` để thấy `longbrain` connected.
+
+## Semantic search (tuỳ chọn)
+
+Không có API key hệ thống vẫn chạy bằng keyword search (FTS5, hỗ trợ tiếng Việt có dấu). Muốn tìm theo nghĩa và tóm tắt phiên bằng LLM, điền vào `.env`:
+
+```env
+LONGBRAIN_API_KEY=sk-...
+LONGBRAIN_API_HOST=api.openai.com          # hoặc host OpenAI-compatible khác
+LONGBRAIN_EMBEDDING_MODEL=text-embedding-3-small
+LONGBRAIN_CHAT_MODEL=gpt-4o-mini
+```
+
+Rồi trong Claude Code: `gọi reindex_vault`.
+
+## Dùng hằng ngày
+
+Bạn không cần nhớ tool nào — quy tắc trong `CLAUDE.md` khiến Claude tự dùng. Vài câu hữu ích:
+
+| Bạn nói | Claude làm |
+|---|---|
+| "Bắt đầu dự án mới" | `init_project` + tìm kiến thức liên quan |
+| "Lưu bài học này lại" | `add_learning` kèm source code |
+| "Lỗi này không bao giờ được lặp lại" | `add_never_again` |
+| "Tuần này làm được gì?" | đọc journal + learnings |
+| "Dọn vault" | `curate_vault`, `mine_patterns` |
+
+API key, mật khẩu: nói Claude dùng `add_credential` — được mã hoá AES-256-GCM bằng khoá `.claude/vault.key` riêng trên máy bạn (đã gitignore).
+
+## Gỡ cài đặt
+
+- Xoá khối giữa `<!-- LONGBRAIN:BEGIN -->` và `<!-- LONGBRAIN:END -->` trong `~/.claude/CLAUDE.md`
+- Xoá các hook có `longbrain-` trong `~/.claude/settings.json`
+- `claude mcp remove longbrain --scope user`
+
+## Tuỳ chọn: SKILL-ROUTER
+
+Hook context có gợi ý skill theo nội dung tin nhắn (ví dụ `security-review`, `tdd-workflow`) và đọc từ `~/.claude/skills/ecc/<skill>/SKILL.md`. Muốn dùng đủ, cài bộ skills [everything-claude-code](https://github.com/affaan-m/everything-claude-code) vào `~/.claude/skills/ecc/`. Không cài thì gợi ý agent vẫn hoạt động.
+
+## Sao lưu bộ não
+
+Vault là Markdown thuần, nên tạo một repo **private** của riêng bạn rồi push định kỳ:
+
+```bash
+git remote set-url origin https://github.com/<bạn>/my-longbrain.git
+git add "AI Knowledge Build" && git commit -m "backup vault" && git push
+```
+
+`.env`, `vault.key`, database đã được gitignore.
+
+## Tech stack
+
+Node.js 18+ · MCP SDK · better-sqlite3 · FTS5 · sqlite-vec (512 dims) · Reciprocal Rank Fusion (k=60) · OpenAI-compatible embeddings
+
+*Học một lần, nhớ mãi mãi.*

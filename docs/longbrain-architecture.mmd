@@ -1,0 +1,152 @@
+%%{init: {'theme': 'dark', 'themeVariables': {'primaryColor': '#3b82f6', 'primaryTextColor': '#fff', 'primaryBorderColor': '#60a5fa', 'lineColor': '#94a3b8', 'secondaryColor': '#1e293b', 'tertiaryColor': '#0f172a', 'noteTextColor': '#e2e8f0', 'noteBkgColor': '#1e293b'}}}%%
+
+flowchart TB
+    subgraph USER["👤 CLAUDE CODE (User Interface)"]
+        direction LR
+        UC[User Chat Input]
+        CC[Claude Code Engine]
+        UC --> CC
+    end
+
+    subgraph HOOKS["🪝 HOOKS SYSTEM (Auto-inject mỗi message)"]
+        direction TB
+        H1["📥 longbrain-context.js\n(UserPromptSubmit)\n─────────────────\n• Extract keywords từ prompt\n• Load Never-Again warnings\n• Search vault bằng regex\n• Inject [LONGBRAIN] context\n• Route skills tự động"]
+        H2["🛡️ longbrain-pretool.js\n(PreToolUse)\n─────────────────\n• Block rm -rf /, DROP DB\n• Block git push --force main\n• Warn .env commit, chmod 777\n• Match Never-Again patterns"]
+        H3["📝 longbrain-autosave.js\n(PostToolUse)\n─────────────────\n• Log npm/docker/git commands\n• Append to progress.md\n• Fallback: auto-session-log.md"]
+        H4["🎓 longbrain-stop-hook.js\n(Stop - Session End)\n─────────────────\n• Parse transcript JSONL\n• Extract: BashSuccess, BugFix\n  Decision, Learning, Config\n• Quality gate (≥3 turns)\n• Auto-save to 32-LEARNINGS/"]
+    end
+
+    subgraph MCP["⚡ MCP SERVER (Node.js - 25 Tools)"]
+        direction TB
+
+        subgraph SEARCH_TOOLS["🔍 SEARCH (Hybrid FTS + Vector)"]
+            S1[search_knowledge]
+            S2[get_context_for_task]
+            S3[search_projects]
+            S4[search_learnings]
+            S5[search_decisions]
+            S6[search_semantic]
+        end
+
+        subgraph WRITE_TOOLS["✏️ WRITE (Auto-index)"]
+            W1[add_knowledge]
+            W2[add_learning]
+            W3[add_project]
+            W4[init_project]
+            W5[log_progress]
+            W6[add_decision]
+            W7[add_never_again]
+            W8[update_knowledge]
+        end
+
+        subgraph READ_TOOLS["📖 READ"]
+            R1[get_knowledge_file]
+            R2[get_project_blueprint]
+            R3[list_categories]
+            R4[list_projects]
+            R5[list_never_again]
+            R6[get_dashboard]
+            R7[vault_stats]
+            R8[get_moc]
+        end
+
+        subgraph ADMIN_TOOLS["⚙️ ADMIN"]
+            A1[reindex_vault]
+            A2[mine_patterns]
+            A3[curate_vault]
+        end
+    end
+
+    subgraph ENGINE["🧠 HYBRID SEARCH ENGINE"]
+        direction TB
+        QC["Query Classifier\n─────────────────\n1 word → KEYWORD\ncode/path → KEYWORD\nmulti-word → HYBRID"]
+        FTS["FTS5 BM25 Search\n(~0.4ms)\n─────────────────\nunicode61\nremove_diacritics 2\nVietnamese support"]
+        VEC["Vector Cosine Search\n(50-200ms)\n─────────────────\n512-dim embeddings\nsqlite-vec"]
+        RRF["RRF Fusion (k=60)\n─────────────────\nscore = Σ 1/(k+rank+1)\nMerge FTS + Vector\nTop 10 results"]
+
+        QC -->|KEYWORD| FTS
+        QC -->|HYBRID| FTS
+        QC -->|HYBRID| VEC
+        FTS --> RRF
+        VEC --> RRF
+    end
+
+    subgraph DB["💾 DATABASE (SQLite3)"]
+        direction LR
+        D1["📄 documents\n──────────\nid, path, title\ncategory, content\ncontent_hash (SHA-256)\nupdated_at"]
+        D2["🔤 docs_fts\n──────────\nFTS5 Virtual Table\nBM25 ranking\nAuto-sync triggers"]
+        D3["🧮 docs_vec\n──────────\nsqlite-vec\nFloat32[512]\nCosine distance"]
+        D1 -.->|triggers| D2
+        D1 -.->|manual| D3
+    end
+
+    subgraph EMBED["🌐 EMBEDDINGS API"]
+        V98["V98 API\n(text-embedding-3-small)\n──────────\n512 dimensions\nBatch: 5 texts\nRetry: 3x backoff\n200ms rate limit"]
+    end
+
+    subgraph VAULT["📚 VAULT (515+ Markdown Files)"]
+        direction TB
+        subgraph KNOWLEDGE["📘 Knowledge (01-20)"]
+            K01["01 AI Foundations"]
+            K02["02 Agent Frameworks"]
+            K03["03 LLM Models"]
+            K11["11 System Design"]
+            K12["12 Deployment"]
+            K18["18 Tools Catalog"]
+            KX["... 14 more categories"]
+        end
+        subgraph LIFE["📗 Life Sections (30-35)"]
+            P30["30 PROJECTS\n(115 files)"]
+            J31["31 JOURNAL\n(auto-session-log)"]
+            L32["32 LEARNINGS\n(247 files)"]
+            C33["33 CONTACTS"]
+            I34["34 IDEAS"]
+            D35["35 DECISIONS\n(8 files)"]
+        end
+        subgraph SPECIAL["🔴 Special"]
+            NA["00 NEVER-AGAIN\n(4 critical warnings)\n──────────────────\nNA-001: Unicode regex\nNA-002: Deep research first\nNA-003: Test AI model first\nNA-004: No .next/ cross-platform"]
+        end
+    end
+
+    %% Main data flows
+    CC -->|"stdin JSON"| H1
+    CC -->|"stdin JSON"| H2
+    CC -->|"stdin JSON"| H3
+    CC -->|"stdin JSON"| H4
+    H1 -->|"stdout [LONGBRAIN]"| CC
+    H2 -->|"exit 0/2"| CC
+
+    CC -->|"MCP stdio"| MCP
+    SEARCH_TOOLS --> ENGINE
+    ENGINE --> DB
+    WRITE_TOOLS -->|"write file"| VAULT
+    WRITE_TOOLS -->|"auto-index"| DB
+    READ_TOOLS -->|"read file"| VAULT
+    ADMIN_TOOLS --> DB
+    ADMIN_TOOLS --> VAULT
+
+    VEC -->|"embed query"| V98
+    A1 -->|"batch embed"| V98
+    WRITE_TOOLS -->|"embed new file"| V98
+    V98 -->|"Float32[512]"| D3
+
+    H1 -->|"regex search"| VAULT
+    H2 -->|"load warnings"| NA
+    H3 -->|"append log"| J31
+    H3 -->|"append progress"| P30
+    H4 -->|"save learning"| L32
+
+    style USER fill:#1e40af,stroke:#3b82f6,color:#fff
+    style HOOKS fill:#7c3aed,stroke:#a78bfa,color:#fff
+    style MCP fill:#0f766e,stroke:#2dd4bf,color:#fff
+    style ENGINE fill:#b45309,stroke:#fbbf24,color:#fff
+    style DB fill:#be123c,stroke:#fb7185,color:#fff
+    style EMBED fill:#4338ca,stroke:#818cf8,color:#fff
+    style VAULT fill:#15803d,stroke:#4ade80,color:#fff
+    style SEARCH_TOOLS fill:#0d9488,stroke:#5eead4,color:#fff
+    style WRITE_TOOLS fill:#0d9488,stroke:#5eead4,color:#fff
+    style READ_TOOLS fill:#0d9488,stroke:#5eead4,color:#fff
+    style ADMIN_TOOLS fill:#0d9488,stroke:#5eead4,color:#fff
+    style KNOWLEDGE fill:#166534,stroke:#4ade80,color:#fff
+    style LIFE fill:#166534,stroke:#4ade80,color:#fff
+    style SPECIAL fill:#991b1b,stroke:#fca5a5,color:#fff

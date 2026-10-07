@@ -1,0 +1,66 @@
+%%{init: {'theme': 'dark'}}%%
+
+sequenceDiagram
+    participant U as 👤 User
+    participant CC as 🖥️ Claude Code
+    participant CTX as 📥 Context Hook
+    participant PRE as 🛡️ PreTool Hook
+    participant MCP as ⚡ MCP Server
+    participant HSE as 🧠 Hybrid Search
+    participant DB as 💾 SQLite DB
+    participant V98 as 🌐 V98 API
+    participant VLT as 📚 Vault (515 files)
+    participant POST as 📝 AutoSave Hook
+    participant STOP as 🎓 Stop Hook
+
+    Note over U,STOP: ═══ PHASE 1: User nhập prompt ═══
+
+    U->>CC: "Fix lỗi timeout deploy"
+    CC->>CTX: stdin: {prompt, cwd}
+    CTX->>VLT: Regex search keywords ["timeout","deploy"]
+    VLT-->>CTX: [L] Deploy timeout fix...<br/>[K] Docker timeout config...
+    CTX->>VLT: Load 00-NEVER-AGAIN/index.md
+    VLT-->>CTX: 4 warnings (NA-001→004)
+    CTX-->>CC: stdout: [LONGBRAIN] + [WARNING] + [SKILL-ROUTER]
+
+    Note over U,STOP: ═══ PHASE 2: Claude search sâu hơn ═══
+
+    CC->>MCP: get_context_for_task("timeout deploy")
+    MCP->>HSE: hybridSearch("timeout deploy")
+    HSE->>DB: FTS5 BM25 search (~0.4ms)
+    DB-->>HSE: 12 FTS results (ranked)
+    HSE->>V98: embed("timeout deploy")
+    V98-->>HSE: Float32[512]
+    HSE->>DB: Vector cosine search
+    DB-->>HSE: 8 vector results (ranked)
+    HSE->>HSE: RRF Fusion (k=60)
+    HSE-->>MCP: Top 10 merged results
+    MCP-->>CC: Knowledge + Learnings + Decisions
+
+    Note over U,STOP: ═══ PHASE 3: Claude fix bug ═══
+
+    CC->>PRE: PreToolUse: Bash {command: "ssh deploy..."}
+    PRE->>VLT: Check Never-Again patterns
+    PRE-->>CC: exit 0 (safe to proceed)
+    CC->>CC: Execute Bash command
+    CC->>POST: PostToolUse: {command, output}
+    POST->>VLT: Append to 30-PROJECTS/progress.md
+
+    Note over U,STOP: ═══ PHASE 4: Lưu bài học ═══
+
+    CC->>MCP: add_learning("Fix timeout...", context, solution)
+    MCP->>VLT: Write 32-LEARNINGS/2026-05-27-xxx.md
+    MCP->>DB: INSERT documents + docs_fts
+    MCP->>V98: embed(learning_text)
+    V98-->>MCP: Float32[512]
+    MCP->>DB: INSERT docs_vec (BigInt rowid)
+    MCP-->>CC: ✅ Saved + indexed
+
+    Note over U,STOP: ═══ PHASE 5: Session kết thúc ═══
+
+    CC->>STOP: Stop: {transcript_path, session_id}
+    STOP->>STOP: Parse transcript JSONL
+    STOP->>STOP: Extract: BashSuccess, BugFix,<br/>Decision, Learning, Config
+    STOP->>STOP: Quality gate (≥3 turns?)
+    STOP->>VLT: Write 32-LEARNINGS/auto-learning.md
+    Note over STOP: 🎯 Bài học được lưu tự động<br/>cho session tiếp theo!

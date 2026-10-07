@@ -1,0 +1,169 @@
+/**
+ * Longbrain v8.0 — Hybrid Search with 3-Factor Ranking
+ * FTS5 (BM25) + sqlite-vec (cosine) + RRF fusion
+ * + Recency boost + Frequency boost + Intent-aware routing
+ */
+"use strict";
+const { embedSingle } = require("./embeddings");
+
+// Reciprocal Rank Fusion (k=60, standard from Cormack et al.)
+function rrfFusion(ftsResults, vecResults, k = 60) {
+  const scores = new Map();
+
+  ftsResults.forEach((r, idx) => {
+    const id = Number(r.id);
+    scores.set(id, {
+      rrf: 1 / (k + idx + 1),
+      fts_rank: idx + 1,
+      vec_rank: null,
+      fts_score: r.rank,
+      vec_distance: null,
+    });
+  });
+
+  vecResults.forEach((r, idx) => {
+    const id = Number(r.id);
+    const existing = scores.get(id) || {
+      rrf: 0, fts_rank: null, vec_rank: null, fts_score: null, vec_distance: null,
+    };
+    existing.rrf += 1 / (k + idx + 1);
+    existing.vec_rank = idx + 1;
+    existing.vec_distance = r.distance;
+    scores.set(id, existing);
+  });
+
+  return Array.from(scores.entries())
+    .map(([id, s]) => ({ id, ...s }))
+    .sort((a, b) => b.rrf - a.rrf);
+}
+
+// Query classification for routing
+function classifyQuery(query) {
+  const q = query.trim();
+  const wordCount = q.split(/\s+/).length;
+
+  if (wordCount === 1) return "KEYWORD";
+  if (/[{}()\[\];=<>]/.test(q)) return "KEYWORD";
+  if (/\.\w{2,4}$/.test(q) || /[/\\]/.test(q)) return "KEYWORD";
+  if (/\?$/.test(q)) return "HYBRID";
+  if (/^(what|how|why|when|where|who|which|cách|tại sao|làm sao|ở đâu|khi nào|thế nào)/i.test(q)) return "HYBRID";
+
+  return "HYBRID";
+}
+
+// v8.0: 3-Factor Scoring
+// score = 0.5 * relevance_rrf + 0.3 * recency_boost + 0.2 * frequency_boost
+const RECENCY_DECAY = 0.023; // ln(2)/30 ≈ 0.023 → 30-day half-life
+
+function computeFinalScore(rrfScore, doc, maxUsage) {
+  // Normalize RRF to 0-1 range (max possible RRF ≈ 0.033 for k=60)
+  const relevance = Math.min(1.0, rrfScore / 0.033);
+
+  // Recency: exponential decay, 30-day half-life
+  const daysOld = doc.days_old || 0;
+  const recency = Math.exp(-RECENCY_DECAY * Math.max(0, daysOld));
+
+  // Frequency: normalized by max usage in vault
+  const frequency = maxUsage > 0 ? (doc.usage_count || 0) / maxUsage : 0;
+
+  return 0.5 * relevance + 0.3 * recency + 0.2 * frequency;
+}
+
+// Main search function with 3-factor ranking
+async function hybridSearch(db, query, options = {}) {
+  const { limit = 10, category = null, boostTags = null } = options;
+  if (!query || !query.trim()) return { results: [], total: 0 };
+  const strategy = classifyQuery(query);
+
+  let ftsResults = [];
+  let vecResults = [];
+
+  // Step 1: FTS5 search (always)
+  ftsResults = db.searchFTS(query, 100);
+
+  // Step 2: Vector search (HYBRID only)
+  if (strategy === "HYBRID") {
+    try {
+      const queryEmbedding = await embedSingle(query);
+      vecResults = db.searchVector(queryEmbedding, 100);
+    } catch (e) {
+      process.stderr.write(`[Longbrain] Vector search failed, falling back to FTS: ${e.message}\n`);
+    }
+  }
+
+  // Step 3: Merge via RRF
+  let merged;
+  if (vecResults.length === 0) {
+    merged = ftsResults.map((r, idx) => ({
+      id: Number(r.id),
+      rrf: 1 / (60 + idx + 1),
+      fts_rank: idx + 1,
+      vec_rank: null,
+    }));
+  } else if (ftsResults.length === 0) {
+    merged = vecResults.map((r, idx) => ({
+      id: Number(r.id),
+      rrf: 1 / (60 + idx + 1),
+      fts_rank: null,
+      vec_rank: idx + 1,
+    }));
+  } else {
+    merged = rrfFusion(ftsResults, vecResults);
+  }
+
+  // Step 4: v8.0 — Apply 3-factor ranking
+  const maxUsage = db.getMaxUsageCount();
+  const results = [];
+
+  for (const m of merged) {
+    const doc = db.getDocumentWithUsage(m.id);
+    if (!doc) continue;
+    if (category && doc.category !== category) continue;
+
+    // Tag boost: if doc matches intent tags, boost relevance
+    let tagBoost = 0;
+    if (boostTags && doc.content) {
+      const contentLower = doc.content.toLowerCase();
+      for (const tag of boostTags) {
+        if (contentLower.includes(tag.toLowerCase())) tagBoost += 0.05;
+      }
+    }
+
+    const finalScore = computeFinalScore(m.rrf, doc, maxUsage) + Math.min(0.15, tagBoost);
+
+    results.push({
+      id: m.id,
+      path: doc.path,
+      title: doc.title,
+      category: doc.category,
+      final_score: finalScore,
+      rrf_score: m.rrf,
+      fts_rank: m.fts_rank,
+      vec_rank: m.vec_rank,
+      days_old: Math.round(doc.days_old || 0),
+      usage_count: doc.usage_count || 0,
+      snippet: doc.content.substring(0, 500),
+    });
+  }
+
+  // Sort by final_score (3-factor) instead of RRF alone
+  results.sort((a, b) => b.final_score - a.final_score);
+
+  return {
+    query,
+    strategy,
+    total: Math.min(results.length, limit),
+    results: results.slice(0, limit),
+  };
+}
+
+// Quick FTS-only search (for hooks, fast path)
+function quickSearch(db, query, limit = 10) {
+  const ftsResults = db.searchFTS(query, limit);
+  return ftsResults.map(r => {
+    const doc = db.getDocumentById(Number(r.id));
+    return doc ? { id: r.id, path: doc.path, title: doc.title, category: doc.category } : null;
+  }).filter(Boolean);
+}
+
+module.exports = { hybridSearch, quickSearch, classifyQuery, rrfFusion, computeFinalScore };
