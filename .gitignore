@@ -10,6 +10,8 @@ mcp-server/longbrain.db-shm
 mcp-server/longbrain.db-wal
 .claude/audit/
 .claude/checkpoints/
+.claude/session-state/
+.claude/autopilot/
 
 # Bí mật
 .env

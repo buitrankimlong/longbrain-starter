@@ -270,7 +270,9 @@ async function main() {
     if (warnings.length === 0) process.exit(0);
 
     const output = formatWarnings(warnings, "Bash", command);
-    process.stdout.write(output);
+    // Exit 2 = block: Claude Code only feeds stderr back to Claude, so the reason must go there
+    if (shouldBlock) process.stderr.write(output);
+    else process.stdout.write(output);
     process.exitCode = shouldBlock ? 2 : 0;
     return;
   }

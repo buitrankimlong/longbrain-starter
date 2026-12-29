@@ -16,7 +16,7 @@ function parseFrontmatter(content) {
   const metadata = {};
   for (const line of match[1].split("\n")) {
     const kv = line.match(/^(\w[\w-]*)\s*:\s*(.+)/);
-    if (kv) metadata[kv[1]] = kv[2].trim();
+    if (kv) metadata[kv[1]] = kv[2].trim().replace(/^"(.*)"$/, "$1");
   }
 
   return { metadata, body: content.slice(match[0].length).trim() };
@@ -159,4 +159,4 @@ async function indexSingleFile(db, vaultDir, filePath) {
   return result;
 }
 
-module.exports = { reindexVault, indexSingleFile, scanVault, parseFrontmatter };
+module.exports = { reindexVault, indexSingleFile, scanVault, parseFrontmatter, getCategoryFromPath };

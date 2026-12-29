@@ -307,6 +307,14 @@ const SKILL_ROUTES = [
     skill: "video-editing", agent: null, label: "Video editing & generation" },
 ];
 
+// Khớp NGUYÊN TỪ trên chuỗi đã bỏ dấu. Trước đây dùng includes() nên "giá" (→ "gia")
+// khớp cả "giải", "giao", "giám"; "rẻ" (→ "re") khớp "trên"; "ui" khớp "build"…
+// → skill cost-aware-llm-pipeline bị gợi ý sai rất nhiều.
+function hasWholeWord(textNorm, kwNorm) {
+  const esc = kwNorm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  return new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`).test(textNorm);
+}
+
 function matchSkillRoutes(prompt) {
   const p = prompt.toLowerCase();
   // Normalize Vietnamese diacritics for matching
@@ -317,70 +325,47 @@ function matchSkillRoutes(prompt) {
     let score = 0;
     for (const kw of route.keywords) {
       const kwNorm = kw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
-      if (pNorm.includes(kwNorm)) score += kw.includes(" ") ? 3 : 2; // multi-word = higher score
+      if (hasWholeWord(pNorm, kwNorm)) score += kw.includes(" ") ? 3 : 2; // multi-word = higher score
     }
     if (score >= 2) matches.push({ ...route, score });
   }
   return matches.sort((a, b) => b.score - a.score).slice(0, 3);
 }
 
-// --- Never Again Loader ---
-function loadNeverAgainWarnings() {
+// --- Related knowledge: SQLite FTS + IDF relevance bar (lib/vault-search.js) ---
+// Falls back to the old regex file scan only if the DB can't be opened.
+const { searchVaultFts } = require("./lib/vault-search");
+const { isSaveCommand, buildSaveBlock } = require("./lib/save-command");
+const { handlePrompt } = require("./lib/autopilot");
+const CATEGORY_LABEL = { "32-LEARNINGS": "learning", "30-PROJECTS": "project", "35-DECISIONS": "decision" };
+
+function findRelated(prompt, fallbackKeywords, intent) {
+  const fts = searchVaultFts(prompt, 5);
+  if (fts !== null) {
+    return {
+      results: fts.map((r) => ({ file: r.title, snippet: r.snippet, score: r.score, recency: r.recency, category: CATEGORY_LABEL[r.category] || "knowledge" })),
+      kwDisplay: [...new Set(fts.flatMap((r) => r.matched))].slice(0, 6).join(", "),
+    };
+  }
+  return { results: searchVault(fallbackKeywords, 5, intent), kwDisplay: fallbackKeywords.slice(0, 5).join(", ") };
+}
+
+// --- Never-Again: only what is relevant to this prompt (IDF scoring, see lib/never-again.js) ---
+// Injecting all items cost ~17KB per prompt (43 items).
+const { parseNeverAgain, buildNeverAgainBlock } = require("./lib/never-again");
+
+const { isFollowUp, cleanResults, loadSeen, saveSeen } = require("./lib/inject-filter");
+
+function loadNeverAgainWarnings(prompt = "", exclude = new Set()) {
   try {
-    const content = fs.readFileSync(NEVER_AGAIN_INDEX, "utf-8");
-    // Count actual items (lines starting with ## [NA-)
-    const items = content.match(/^## \[NA-\d+\].+$/mg);
-    if (!items || items.length === 0) return "";
-
-    // Extract compact warning block (title + prevention only for brevity)
-    const blocks = content.split(/\n(?=## \[NA-)/).filter(b => b.includes("[NA-"));
-    if (blocks.length === 0) return "";
-
-    let out = `[LONGBRAIN-WARNING] CANH BAO: ${items.length} LOI KHONG BAO GIO LAP LAI:\n`;
-    for (const block of blocks) {
-      const titleMatch = block.match(/^## (\[NA-\d+\] .+)$/m);
-      const preventMatch = block.match(/\*\*Phong tranh\*\*: (.+)/);
-      if (!titleMatch) continue;
-      out += `\n! ${titleMatch[1]}`;
-      if (preventMatch) out += `\n  → ${preventMatch[1]}`;
-    }
-    out += "\n";
-    return out;
+    return buildNeverAgainBlock(parseNeverAgain(fs.readFileSync(NEVER_AGAIN_INDEX, "utf-8")), prompt, undefined, { exclude });
   } catch {
     return "";
   }
 }
 
-// v8.0: Load latest project checkpoint for session continuity
-function loadProjectCheckpoint(cwd) {
-  if (!cwd) return "";
-  try {
-    const projectName = path.basename(cwd);
-    const cpPath = path.join(LB.CLAUDE_DIR, "checkpoints", `${projectName}-latest.json`);
-    if (!fs.existsSync(cpPath)) return "";
-
-    const cp = JSON.parse(fs.readFileSync(cpPath, "utf-8"));
-    // Only show if checkpoint is less than 7 days old
-    const cpDate = new Date(cp.timestamp);
-    const daysOld = (Date.now() - cpDate.getTime()) / (1000 * 60 * 60 * 24);
-    if (daysOld > 7) return "";
-
-    let out = `[LONGBRAIN-CHECKPOINT] Session truoc (${cp.project}, ${Math.round(daysOld * 24)}h ago):\n`;
-    if (cp.what_was_done?.length > 0) {
-      out += `  Da lam: ${cp.what_was_done.slice(0, 3).join("; ")}\n`;
-    }
-    if (cp.bugs_fixed?.length > 0) {
-      out += `  Bugs fixed: ${cp.bugs_fixed.slice(0, 3).join("; ")}\n`;
-    }
-    if (cp.decisions_made?.length > 0) {
-      out += `  Decisions: ${cp.decisions_made.slice(0, 3).join("; ")}\n`;
-    }
-    if (cp.files_modified?.length > 0) {
-      out += `  Files: ${cp.files_modified.slice(0, 5).join(", ")}\n`;
-    }
-    return out + "\n";
-  } catch { return ""; }
-}
+// v8.2: session continuity — see lib/checkpoint.js (per-path key, first prompt only, no shared roots)
+const { checkpointBlockFor } = require("./lib/checkpoint");
 
 // --- Main ---
 async function main() {
@@ -388,24 +373,42 @@ async function main() {
   process.stdin.setEncoding("utf-8");
   for await (const chunk of process.stdin) input += chunk;
 
-  let prompt = "", cwd = "", sessionId = "";
+  let prompt = "", cwd = "", sessionId = "", permissionMode = "";
   try {
     const data = JSON.parse(input);
     prompt = data.prompt || data.message || "";
     cwd = data.cwd || "";
     sessionId = data.session_id || "";
+    permissionMode = data.permission_mode || "";
   } catch {
     process.exit(0);
+  }
+
+  // v8.4: từ khoá "tulam" / "tự làm" → CHẾ ĐỘ TỰ LÀM qua đêm (lib/autopilot.js)
+  const autopilotBlock = handlePrompt(prompt, sessionId, permissionMode, Date.now());
+  if (autopilotBlock) {
+    process.stdout.write(autopilotBlock, () => process.exit(0));
+    return;
+  }
+
+  // v8.3: từ khoá "longbrain" / "long-brain" → lệnh LƯU TOÀN BỘ PHIÊN (lib/save-command.js)
+  if (isSaveCommand(prompt)) {
+    process.stdout.write(buildSaveBlock(), () => process.exit(0));
+    return;
   }
 
   // Skip trivial prompts (lowered from 10 to 5 for short queries like "cache?")
   if (prompt.trim().length < 5) process.exit(0);
 
-  // --- Always prepend Never Again warnings ---
-  const neverAgainBlock = loadNeverAgainWarnings();
+  // Câu nối tiếp ngắn ("gửi", "ok làm tiếp đi") → không chèn; mục đã chèn trong phiên → không chèn lại
+  if (isFollowUp(prompt)) process.exit(0);
+  const seen = loadSeen(sessionId);
+
+  const neverAgainBlock = loadNeverAgainWarnings(prompt, seen.na);
+  for (const id of neverAgainBlock.match(/^! \[(NA-\d+)\]/gm) || []) seen.na.add(id.slice(3, -1));
 
   // v8.0: Load session checkpoint for continuity (if first message in session)
-  const checkpointBlock = loadProjectCheckpoint(cwd);
+  const checkpointBlock = checkpointBlockFor({ cwd, sessionId });
 
   // --- Detect "new project" intent → inject folder name ---
   if (isNewProjectIntent(prompt) && cwd) {
@@ -428,6 +431,7 @@ async function main() {
 
   // If no useful keywords but have warnings, still inject them
   if (keywords.length < 1) {
+    saveSeen(sessionId, seen);
     if (neverAgainBlock) {
       process.stdout.write(neverAgainBlock, () => process.exit(0));
     } else {
@@ -444,23 +448,25 @@ async function main() {
     }
   }
 
-  const results = searchVault(searchKeywords, 5, intent);
+  const found = findRelated(prompt, searchKeywords, intent);
+  const results = cleanResults(found.results, seen.files);
+  const kwDisplay = found.kwDisplay;
+  for (const r of results) seen.files.add(r.file);
+  saveSeen(sessionId, seen);
 
   // Build output
   let out = neverAgainBlock + checkpointBlock;
 
   if (results.length > 0) {
-    const kwDisplay = keywords.slice(0, 5).join(", ");
     out += `[LONGBRAIN] Tim thay kien thuc lien quan (tu khoa: "${kwDisplay}"):\n`;
 
     for (const r of results) {
-      const icon = r.category === "learning" ? "L" : r.category === "project" ? "P" : "K";
+      const icon = { learning: "L", project: "P", decision: "D" }[r.category] || "K";
       out += `\n[${icon}] ${r.file}`;
       if (r.snippet) out += `\n    ${r.snippet}`;
     }
 
-    out += `\n\nDung search_knowledge() hoac get_knowledge_file() de doc chi tiet.`;
-    out += `\nSau khi hoan thanh task → dung add_learning() de luu bai hoc.`;
+    out += `\n(Bai cu co the da loi thoi: luat trong rules/bo nho thang. Doc them: get_knowledge_file.)`;
   }
 
   // --- v8.0: Smarter skill routing (less spammy) ---
@@ -505,4 +511,8 @@ async function main() {
   }
 }
 
-main().catch(e => { process.stderr.write(`[longbrain-context] ${e.message}\n`); process.exit(0); });
+if (require.main === module) {
+  main().catch(e => { process.stderr.write(`[longbrain-context] ${e.message}\n`); process.exit(0); });
+}
+
+module.exports = { parseNeverAgain, buildNeverAgainBlock, extractKeywords, matchSkillRoutes, hasWholeWord };

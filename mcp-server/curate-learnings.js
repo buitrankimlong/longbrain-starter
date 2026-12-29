@@ -45,7 +45,6 @@ const NOISE_DECISIONS = [
   /^- \[ \]/,           // Unchecked checkbox = not a real decision
   /^\| Component \|/,   // Table header, not a decision
   /^Câu hỏi rất hay/,   // Question, not decision
-  /^1\. \*\*V98/,       // Question about V98
 ];
 
 const DUPLICATE_NOISE = new Set([

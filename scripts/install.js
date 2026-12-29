@@ -7,10 +7,11 @@
  *   1. npm install cho mcp-server
  *   2. Tạo .env từ .env.example (nếu chưa có)
  *   3. Chèn khối quy tắc Longbrain vào ~/.claude/CLAUDE.md (giữ nguyên nội dung cũ)
- *   4. Đăng ký 4 hooks vào ~/.claude/settings.json
+ *   4. Đăng ký hooks vào ~/.claude/settings.json
  *   5. Đăng ký MCP server "longbrain" (claude mcp add, fallback settings.json)
  *   6. Copy agents vào ~/.claude/agents (không ghi đè agent trùng tên)
- *   7. Chạy smoke test
+ *   7. Copy lệnh /longbrain, /tulam vào ~/.claude/commands (bản cũ khác nội dung thì backup)
+ *   8. Chạy smoke test
  */
 "use strict";
 const fs = require("fs");
@@ -26,7 +27,7 @@ const END = "<!-- LONGBRAIN:END -->";
 const STAMP = new Date().toISOString().replace(/[:.]/g, "-");
 
 const toPosix = (p) => p.replace(/\\/g, "/");
-const step = (n, msg) => console.log(`\n[${n}/7] ${msg}`);
+const step = (n, msg) => console.log(`\n[${n}/8] ${msg}`);
 
 function backup(file) {
   if (fs.existsSync(file)) {
@@ -67,9 +68,18 @@ function setupClaudeMd() {
   console.log(`    OK → ${target}`);
 }
 
-function hookEntry(file, matcher) {
-  const cmd = `node "${toPosix(path.join(ROOT, ".claude", "hooks", file))}"`;
-  return { ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: cmd, timeout: 30 }] };
+function hookEntry(file, { matcher, timeout = 30, async = false } = {}) {
+  const command = `node "${toPosix(path.join(ROOT, ".claude", "hooks", file))}"`;
+  return { ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command, timeout, ...(async ? { async } : {}) }] };
+}
+
+// Hook của Longbrain ở bất kỳ thư mục nào (bản cũ, chỗ cài cũ) → thay bằng bản này, giữ nguyên hook khác
+const OUR_HOOK = /[\\/](longbrain-(context|pretool|autosave|stop-hook|autopilot-pretool|autopilot-stop)|vault-(pull|pull-start|sync))\.js/;
+
+function withoutOurs(entries) {
+  return entries
+    .map((e) => ({ ...e, hooks: (e.hooks || []).filter((h) => !OUR_HOOK.test(h.command || "")) }))
+    .filter((e) => e.hooks.length > 0);
 }
 
 function setupHooks() {
@@ -77,18 +87,19 @@ function setupHooks() {
   const settings = readJson(SETTINGS);
   backup(SETTINGS);
   const wanted = {
-    UserPromptSubmit: hookEntry("longbrain-context.js"),
-    PreToolUse: hookEntry("longbrain-pretool.js", "Bash|Write|Edit"),
-    PostToolUse: hookEntry("longbrain-autosave.js", "Bash"),
-    Stop: hookEntry("longbrain-stop-hook.js"),
+    // vault-pull*: tự thoát ngay khi chưa bật LONGBRAIN_SYNC
+    SessionStart: [hookEntry("vault-pull-start.js")],
+    UserPromptSubmit: [hookEntry("longbrain-context.js"), hookEntry("vault-pull.js", { async: true })],
+    PreToolUse: [hookEntry("longbrain-pretool.js", { matcher: "Bash|Write|Edit" }), hookEntry("longbrain-autopilot-pretool.js", { timeout: 120 })],
+    PostToolUse: [hookEntry("longbrain-autosave.js", { matcher: "Bash" })],
+    Stop: [hookEntry("longbrain-stop-hook.js", { timeout: 120 }), hookEntry("longbrain-autopilot-stop.js", { timeout: 120 })],
   };
   const hooks = { ...(settings.hooks || {}) };
-  for (const [event, entry] of Object.entries(wanted)) {
-    const others = (hooks[event] || []).filter((e) => !JSON.stringify(e).includes("longbrain-"));
-    hooks[event] = [...others, entry];
+  for (const [event, entries] of Object.entries(wanted)) {
+    hooks[event] = [...withoutOurs(hooks[event] || []), ...entries];
   }
   fs.writeFileSync(SETTINGS, JSON.stringify({ ...settings, hooks }, null, 2), "utf-8");
-  console.log("    OK — UserPromptSubmit, PreToolUse, PostToolUse, Stop");
+  console.log("    OK — SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop");
 }
 
 function setupMcp() {
@@ -126,8 +137,22 @@ function setupAgents() {
   console.log(`    Đã copy ${copied.length} agent (bỏ qua agent đã có sẵn cùng tên)`);
 }
 
+function setupCommands() {
+  step(7, "Copy lệnh /longbrain, /tulam vào ~/.claude/commands...");
+  const src = path.join(ROOT, "templates", "commands");
+  const dst = path.join(CLAUDE_DIR, "commands");
+  fs.mkdirSync(dst, { recursive: true });
+  for (const f of fs.readdirSync(src).filter((x) => x.endsWith(".md"))) {
+    const text = fs.readFileSync(path.join(src, f), "utf-8").replaceAll("{{LONGBRAIN_DIR}}", toPosix(ROOT));
+    const target = path.join(dst, f);
+    if (fs.existsSync(target) && fs.readFileSync(target, "utf-8") !== text) backup(target);
+    fs.writeFileSync(target, text, "utf-8");
+    console.log(`    /${path.basename(f, ".md")}`);
+  }
+}
+
 function smokeTest() {
-  step(7, "Smoke test...");
+  step(8, "Smoke test...");
   const res = spawnSync(process.execPath, [path.join(__dirname, "smoke-test.js")], { stdio: "inherit" });
   if (res.status !== 0) throw new Error("Smoke test thất bại — xem log ở trên");
 }
@@ -139,6 +164,7 @@ try {
   setupHooks();
   setupMcp();
   setupAgents();
+  setupCommands();
   smokeTest();
   console.log(`
 ========================================

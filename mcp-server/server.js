@@ -22,8 +22,12 @@ const LB = require("./config");
 const { LongbrainDB } = require("./db");
 const { reindexVault, indexSingleFile } = require("./indexer");
 const { hybridSearch } = require("./hybrid-search");
-const { autoLinkDocument } = require("./auto-link");
+const { autoLinkDocument, autoLinkAll } = require("./auto-link");
 const credVault = require("./credential-vault");
+const { hookWarning } = require("./hook-health");
+const { writeVault } = require("./vault-write");
+
+const REINDEX_EVERY_MS = 10 * 60 * 1000;
 
 // v8.0: Index + Auto-link helper
 async function indexAndLink(filePath) {
@@ -209,7 +213,7 @@ function searchInFiles(files, query) {
     const contentMatch = terms.filter(t => lower.includes(t)).length;
 
     if (nameMatchCount === 0 && contentMatch === 0) continue;
-    // Require ALL short terms (<=3 chars) to match — avoids false positives for "v98" etc.
+    // Require ALL short terms (<=3 chars) to match — avoids false positives for "vps" etc.
     const shortTerms = terms.filter(t => t.length <= 3);
     if (shortTerms.length > 0 && shortTerms.some(t => !nameLower.includes(t) && !lower.includes(t))) continue;
 
@@ -439,7 +443,7 @@ server.tool(
         const learnings = results.filter(r => r.category === "32-LEARNINGS");
         const decisions = results.filter(r => r.category === "35-DECISIONS");
 
-        let output = `# Longbrain Context cho task: "${task_description}"\n\n`;
+        let output = `# Longbrain Context cho task: "${task_description}"\n\n` + hookWarning();
 
         if (knowledge.length > 0) {
           output += `## Kien thuc lien quan (${knowledge.length} files)\n`;
@@ -508,7 +512,7 @@ server.tool(
     const learnings  = results.filter(r => r.category === "learning");
     const decisions  = results.filter(r => r.category === "decision");
 
-    let output = `# Longbrain Context cho task: "${task_description}" [FALLBACK]\n\n`;
+    let output = `# Longbrain Context cho task: "${task_description}" [FALLBACK]\n\n` + hookWarning();
 
     if (knowledge.length > 0) {
       output += `## Kien thuc lien quan (${knowledge.length} files)\n`;
@@ -586,7 +590,14 @@ server.tool(
       const filePath = path.join(dir, filename);
       if (!filePath.startsWith(VAULT_ROOT)) continue; // extra guard
       const content = readFileSafe(filePath);
-      if (content) return { content: [{ type: "text", text: content }] };
+      if (content) {
+        // v8.2: auto usage tracking (track_knowledge_used was almost never called → 12 signals in 4 months)
+        if (dbReady && db) {
+          try { db.trackUsageByPath(path.relative(VAULT_DIR, filePath), "read"); }
+          catch (e) { process.stderr.write(`[Longbrain] trackUsage error: ${e.message}\n`); }
+        }
+        return { content: [{ type: "text", text: content }] };
+      }
     }
 
     return { content: [{ type: "text", text: `Khong tim thay: ${filename}\nDung search_knowledge de tim ten chinh xac.` }] };
@@ -658,7 +669,7 @@ server.tool(
       body += `\n## GitHub\n${github_url}\n`;
     }
 
-    fs.writeFileSync(filePath, fm + body, "utf-8");
+    writeVault(filePath, fm + body, "utf-8");
 
     // v8: Auto-index + auto-link
     indexAndLink(filePath);
@@ -694,13 +705,13 @@ server.tool(
         // Keep frontmatter, replace body
         const fmMatch = existing.match(/^---[\s\S]*?---\n/);
         const fm = fmMatch ? fmMatch[0] : "";
-        fs.writeFileSync(filePath, fm + content, "utf-8");
+        writeVault(filePath, fm + content, "utf-8");
         // v8: Auto-index + auto-link
         indexAndLink(filePath);
         return { content: [{ type: "text", text: `Da ghi de noi dung: ${filename}` }] };
       } else {
         // Append
-        fs.writeFileSync(filePath, existing + "\n\n" + content, "utf-8");
+        writeVault(filePath, existing + "\n\n" + content, "utf-8");
         // v8: Auto-index + auto-link
         indexAndLink(filePath);
         return { content: [{ type: "text", text: `Da them noi dung vao: ${filename}` }] };
@@ -749,7 +760,7 @@ server.tool(
       `- [[${safeInitName}/progress|Progress Log]]\n` +
       `- [[${safeInitName}/resources|Resources]]\n` +
       `-> [[30 Du An]] | [[32 Bai Hoc Duc Ket]]\n`;
-    fs.writeFileSync(projFile, overviewFm + overviewBody, "utf-8");
+    writeVault(projFile, overviewFm + overviewBody, "utf-8");
 
     // --- File 2: Architecture ---
     const archContent =
@@ -760,13 +771,13 @@ server.tool(
       `## Data Flow\n> Mo ta luong du lieu\n\n` +
       `## Database Schema\n\`\`\`sql\n-- Tables chinh\n\`\`\`\n\n` +
       `## API Endpoints\n| Method | Endpoint | Mo ta |\n|--------|----------|-------|\n| | | |\n`;
-    fs.writeFileSync(path.join(projDir, "architecture.md"), archContent, "utf-8");
+    writeVault(path.join(projDir, "architecture.md"), archContent, "utf-8");
 
     // --- File 3: Progress Log ---
     const progressContent =
       `# ${name} — Progress Log\n\n` +
       `## ${today()}\n### Da lam\n- [ ] Khoi tao project\n\n### Van de / Blockers\n- Khong co\n\n### Ke hoach ngay mai\n- [ ] \n\n---\n`;
-    fs.writeFileSync(path.join(projDir, "progress.md"), progressContent, "utf-8");
+    writeVault(path.join(projDir, "progress.md"), progressContent, "utf-8");
 
     // --- File 4: Resources ---
     const resourcesContent =
@@ -776,7 +787,7 @@ server.tool(
       `## Contacts / APIs\n| Service | URL / Key | Ghi chu |\n|---------|-----------|--------|\n| | | |\n\n` +
       `## Kien thuc lien quan trong Longbrain\n` +
       `> Dung search_knowledge("ten du an") de tim\n`;
-    fs.writeFileSync(path.join(projDir, "resources.md"), resourcesContent, "utf-8");
+    writeVault(path.join(projDir, "resources.md"), resourcesContent, "utf-8");
 
     // --- File 5: Pre-flight Checklist (auto-generated from learnings + never-again) ---
     const checklistItems = buildPreflightChecklist({ name, description, stack });
@@ -789,7 +800,7 @@ server.tool(
       `- [ ] Goi get_context_for_task("${description}") de tim kien thuc lien quan\n` +
       `- [ ] Log progress hang ngay vao progress.md\n` +
       `- [ ] add_learning() sau moi bug fix hoac milestone quan trong\n`;
-    fs.writeFileSync(path.join(projDir, "checklist.md"), checklistContent, "utf-8");
+    writeVault(path.join(projDir, "checklist.md"), checklistContent, "utf-8");
 
     const output =
       `Du an "${name}" da duoc khoi tao trong Longbrain!\n\n` +
@@ -835,7 +846,7 @@ server.tool(
     if (next?.length)    entry += `### Tiep theo\n${next.map(n => `- [ ] ${n}`).join("\n")}\n\n`;
     entry += "---";
 
-    fs.writeFileSync(progressFile, existing + entry, "utf-8");
+    writeVault(progressFile, existing + entry, "utf-8");
     return { content: [{ type: "text", text: `Da log progress cho ${project_name} ngay ${today()}` }] };
   }
 );
@@ -882,7 +893,7 @@ server.tool(
     if (github_url) body += `## GitHub\n${github_url}\n\n`;
     body += `## Lien ket\n-> [[30 Du An]] | [[32 Bai Hoc Duc Ket]]\n`;
 
-    fs.writeFileSync(filePath, body, "utf-8");
+    writeVault(filePath, body, "utf-8");
 
     // v8: Auto-index + auto-link
     indexAndLink(filePath);
@@ -1048,7 +1059,7 @@ server.tool(
     if (project) body += ` | [[${project}]]`;
     body += "\n";
 
-    fs.writeFileSync(filePath, body, "utf-8");
+    writeVault(filePath, body, "utf-8");
 
     // v8: Auto-index + auto-link
     indexAndLink(filePath);
@@ -1422,7 +1433,7 @@ server.tool(
     body += `---\n> Date: ${today()} | Status: Accepted\n`;
     if (project) body += `> Project: [[${project}]]\n`;
 
-    fs.writeFileSync(filePath, body, "utf-8");
+    writeVault(filePath, body, "utf-8");
 
     // v8: Auto-index + auto-link
     indexAndLink(filePath);
@@ -1531,13 +1542,13 @@ server.tool(
     body += `## Hau qua\n${consequence}\n\n`;
     body += `## Phong tranh\n${prevention}\n\n`;
     body += `---\n> Added: ${today()} | Severity: HIGH\n`;
-    fs.writeFileSync(filePath, body, "utf-8");
+    writeVault(filePath, body, "utf-8");
 
     // Update master index atomically (temp + rename prevents race condition)
     const newEntry = `\n## [${id}] ${title}\n**Sai lam**: ${mistake.split("\n")[0]}\n**Hau qua**: ${consequence.split("\n")[0]}\n**Phong tranh**: ${prevention.split("\n")[0]}\n`;
     const updatedIndex = existingIndex.trimEnd() + "\n" + newEntry;
     const tmpPath = NEVER_AGAIN_INDEX + ".tmp." + Date.now();
-    fs.writeFileSync(tmpPath, updatedIndex, "utf-8");
+    writeVault(tmpPath, updatedIndex, "utf-8");
     fs.renameSync(tmpPath, NEVER_AGAIN_INDEX);
 
     // v8: Auto-index + auto-link
@@ -1629,8 +1640,8 @@ server.tool(
     }
 
     try {
-      const { embedSingle } = require("./embeddings");
-      const queryEmbedding = await embedSingle(query);
+      const { embedQuery } = require("./embeddings");
+      const queryEmbedding = await embedQuery(query);
       const vecResults = db.searchVector(queryEmbedding, limit);
 
       if (vecResults.length === 0) {
@@ -1783,10 +1794,20 @@ async function main() {
           `[Longbrain] Index complete: ${stats.added} added, ${stats.updated} updated, ` +
           `${stats.skipped} skipped, ${stats.embedded} embedded\n`
         );
+        const linked = await autoLinkAll(db, { maxDocs: 300 });
+        process.stderr.write(`[Longbrain] Auto-link: ${linked.processed} docs, +${linked.totalLinked} edges\n`);
       } catch (e) {
         process.stderr.write(`[Longbrain] Background index error: ${e.message}\n`);
       }
     })();
+
+    // Bài học máy khác kéo về qua git không đi qua add_learning nên phải quét lại định kỳ
+    // Bài kéo về chỉ được lập chỉ mục, chưa được nối
+    setInterval(() => {
+      reindexVault(db, VAULT_DIR)
+        .then(() => autoLinkAll(db, { maxDocs: 300 }))
+        .catch(e => process.stderr.write(`[Longbrain] Periodic index error: ${e.message}\n`));
+    }, REINDEX_EVERY_MS).unref();
   }
 }
 

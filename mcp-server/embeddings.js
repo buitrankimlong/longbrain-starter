@@ -26,10 +26,15 @@ const API_HOST = LB.API_HOST;
 // ĐỔI MODEL = ĐỔI KHÔNG GIAN VECTOR → phải reindex toàn vault, không trộn vector cũ/mới.
 const EMBEDDING_MODEL = LB.EMBEDDING_MODEL;
 const EMBEDDING_DIMS = 512;
-const MAX_BATCH_SIZE = 5; // Small batches — API API has payload limits
+const MAX_BATCH_SIZE = 5; // Small batches — API has payload limits
 const MAX_RETRIES = 3;
+const INDEX_TIMEOUT_MS = 60000; // indexing runs in background → can wait
+// Interactive search: API occasionally hangs 60–127s (~3-8% of calls).
+// Fail fast and let hybrid search fall back to FTS instead of blocking the MCP tool call.
+const QUERY_TIMEOUT_MS = 8000;
+const QUERY_RETRIES = 2;
 
-function callEmbeddings(texts) {
+function callEmbeddings(texts, timeoutMs = INDEX_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify({
       model: EMBEDDING_MODEL,
@@ -46,7 +51,7 @@ function callEmbeddings(texts) {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(data),
       },
-      timeout: 60000, // 60s timeout for large batches
+      timeout: timeoutMs,
     }, (res) => {
       let body = "";
       res.on("data", (chunk) => body += chunk);
@@ -62,6 +67,9 @@ function callEmbeddings(texts) {
       });
     });
 
+    // Hard deadline: free the socket even if the server keeps trickling bytes
+    const hardStop = setTimeout(() => req.destroy(new Error("Request timeout")), timeoutMs);
+    req.on("close", () => clearTimeout(hardStop));
     req.on("error", reject);
     req.on("timeout", () => { req.destroy(); reject(new Error("Request timeout")); });
     req.write(data);
@@ -69,7 +77,31 @@ function callEmbeddings(texts) {
   });
 }
 
-async function embedTexts(texts, retries = MAX_RETRIES) {
+// Total deadline (the https `timeout` option is only an idle-socket timeout,
+// a slowly trickling response can exceed it).
+function withDeadline(promise, ms) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Embedding request timeout after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * @param {string[]} texts
+ * @param {object} [opts]
+ * @param {number} [opts.retries]   attempts per batch
+ * @param {number} [opts.timeoutMs] total deadline per attempt
+ * @param {number} [opts.backoffMs] base for exponential backoff
+ * @param {Function} [opts.call]    (texts, timeoutMs) => Promise<apiResponse>; injectable for tests
+ */
+async function embedTexts(texts, opts = {}) {
+  const {
+    retries = MAX_RETRIES,
+    timeoutMs = INDEX_TIMEOUT_MS,
+    backoffMs = 1000,
+    call = callEmbeddings,
+  } = opts;
   const batches = [];
   for (let i = 0; i < texts.length; i += MAX_BATCH_SIZE) {
     batches.push(texts.slice(i, i + MAX_BATCH_SIZE));
@@ -84,7 +116,7 @@ async function embedTexts(texts, retries = MAX_RETRIES) {
 
     for (let attempt = 0; attempt < retries; attempt++) {
       try {
-        const result = await callEmbeddings(batch);
+        const result = await withDeadline(call(batch, timeoutMs), timeoutMs);
 
         // Sort by index (API may return out of order)
         const sorted = result.data.sort((a, b) => a.index - b.index);
@@ -94,8 +126,10 @@ async function embedTexts(texts, retries = MAX_RETRIES) {
         break;
       } catch (e) {
         lastError = e;
-        // Exponential backoff: 1s, 2s, 4s
-        await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
+        // Exponential backoff (default 1s, 2s, 4s); no wait after the last attempt
+        if (attempt < retries - 1) {
+          await new Promise(r => setTimeout(r, backoffMs * Math.pow(2, attempt)));
+        }
       }
     }
 
@@ -114,6 +148,17 @@ async function embedTexts(texts, retries = MAX_RETRIES) {
 
 async function embedSingle(text) {
   const { embeddings } = await embedTexts([text]);
+  return embeddings[0];
+}
+
+// For interactive search: worst case ≈ 2 × 8s + 0.3s, then caller falls back to FTS
+async function embedQuery(text, opts = {}) {
+  const { embeddings } = await embedTexts([text], {
+    retries: QUERY_RETRIES,
+    timeoutMs: QUERY_TIMEOUT_MS,
+    backoffMs: 300,
+    ...opts,
+  });
   return embeddings[0];
 }
 
@@ -136,4 +181,4 @@ function prepareTextForEmbedding(content, title = "") {
   return text.trim();
 }
 
-module.exports = { embedTexts, embedSingle, prepareTextForEmbedding, EMBEDDING_DIMS };
+module.exports = { embedTexts, embedSingle, embedQuery, prepareTextForEmbedding, EMBEDDING_DIMS, QUERY_TIMEOUT_MS };

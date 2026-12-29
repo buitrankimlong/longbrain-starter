@@ -4,7 +4,8 @@
   "description": "Longbrain MCP Server v7 - Hybrid Semantic Search (FTS5 + sqlite-vec + RRF)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "keywords": [
     "mcp",

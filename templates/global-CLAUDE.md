@@ -7,6 +7,8 @@
 **Hook đã tự động inject Longbrain context trước mỗi message.**
 - Thấy `[LONGBRAIN]` trong context → ĐỌC ngay, dùng kết quả đó trước khi code.
 - Thấy `[LONGBRAIN-WARNING]` → CẢNH BÁO ĐỎ — KHÔNG BAO GIỜ vi phạm.
+- Thấy `[LONGBRAIN-SAVE]` → người dùng vừa nhập `longbrain`: làm ngay đủ các bước trong khối đó, không hỏi lại.
+- Thấy `[TỰ-LÀM]` → chế độ tự làm đang bật: làm theo luật trong khối đó tới khi xong.
 - Thấy `[SKILL-ROUTER]` → nếu skill được gợi ý có trong `~/.claude/skills/` thì đọc SKILL.md của nó trước khi làm; nếu có agent được gợi ý thì dùng Agent tool với agent đó.
 
 ### TRÍCH DẪN KHI DÙNG KIẾN THỨC

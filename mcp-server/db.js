@@ -7,6 +7,7 @@
 const Database = require("better-sqlite3");
 const sqlite_vec = require("sqlite-vec");
 const path = require("path");
+const { extractDocDate } = require("./doc-meta");
 
 class LongbrainDB {
   constructor(dbPath) {
@@ -43,6 +44,14 @@ class LongbrainDB {
       this.db.exec("ALTER TABLE documents ADD COLUMN usage_count INTEGER DEFAULT 0");
       this.db.exec("ALTER TABLE documents ADD COLUMN last_used_date TEXT");
     }
+
+    // v8.2: real knowledge date for recency ('' = no date found; NULL = not computed yet)
+    try {
+      this.db.prepare("SELECT doc_date FROM documents LIMIT 1").get();
+    } catch {
+      this.db.exec("ALTER TABLE documents ADD COLUMN doc_date TEXT");
+    }
+    this.backfillDocDates();
 
     // v8.0: Knowledge graph edges table
     this.db.exec(`
@@ -99,21 +108,31 @@ class LongbrainDB {
     }
   }
 
+  backfillDocDates() {
+    const rows = this.db.prepare("SELECT id, path, content FROM documents WHERE doc_date IS NULL").all();
+    if (rows.length === 0) return;
+    const set = this.db.prepare("UPDATE documents SET doc_date = ? WHERE id = ?");
+    this.db.transaction(() => {
+      for (const r of rows) set.run(extractDocDate(r.content, r.path) || "", r.id);
+    })();
+  }
+
   // --- CRUD ---
 
   upsertDocument(filePath, title, category, content, contentHash) {
     const existing = this.db.prepare("SELECT id FROM documents WHERE path = ?").get(filePath);
+    const docDate = extractDocDate(content, filePath) || "";
 
     if (existing) {
       this.db.prepare(`
-        UPDATE documents SET title=?, category=?, content=?, content_hash=?, updated_at=datetime('now')
+        UPDATE documents SET title=?, category=?, content=?, content_hash=?, doc_date=?, updated_at=datetime('now')
         WHERE id=?
-      `).run(title, category, content, contentHash, existing.id);
+      `).run(title, category, content, contentHash, docDate, existing.id);
       return { id: existing.id, action: "updated" };
     } else {
       const info = this.db.prepare(`
-        INSERT INTO documents (path, title, category, content, content_hash) VALUES (?, ?, ?, ?, ?)
-      `).run(filePath, title, category, content, contentHash);
+        INSERT INTO documents (path, title, category, content, content_hash, doc_date) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(filePath, title, category, content, contentHash, docDate);
       return { id: Number(info.lastInsertRowid), action: "inserted" };
     }
   }
@@ -177,37 +196,45 @@ class LongbrainDB {
 
   // --- SEARCH ---
 
-  searchFTS(query, limit = 100) {
+  // category (optional) is filtered INSIDE the query — filtering after a global
+  // top-N drops small categories like 35-DECISIONS entirely.
+  searchFTS(query, limit = 100, category = null) {
+    const sql = category
+      ? `SELECT f.rowid as id, f.rank FROM docs_fts f
+         JOIN documents d ON d.id = f.rowid
+         WHERE docs_fts MATCH ? AND d.category = ?
+         ORDER BY f.rank LIMIT ?`
+      : `SELECT rowid as id, rank FROM docs_fts
+         WHERE docs_fts MATCH ?
+         ORDER BY rank LIMIT ?`;
+    const run = (q) => (category
+      ? this.db.prepare(sql).all(q, category, limit)
+      : this.db.prepare(sql).all(q, limit));
     try {
-      return this.db.prepare(`
-        SELECT rowid as id, rank FROM docs_fts
-        WHERE docs_fts MATCH ?
-        ORDER BY rank
-        LIMIT ?
-      `).all(query, limit);
+      return run(query);
     } catch (e) {
       // Invalid FTS query syntax, try escaping
-      const escaped = '"' + query.replace(/"/g, '""') + '"';
       try {
-        return this.db.prepare(`
-          SELECT rowid as id, rank FROM docs_fts
-          WHERE docs_fts MATCH ?
-          ORDER BY rank
-          LIMIT ?
-        `).all(escaped, limit);
+        return run('"' + query.replace(/"/g, '""') + '"');
       } catch {
         return [];
       }
     }
   }
 
-  searchVector(queryEmbedding, limit = 100) {
-    return this.db.prepare(`
+  searchVector(queryEmbedding, limit = 100, category = null) {
+    // sqlite-vec KNN can't filter by joined columns → scan wider, then filter.
+    // Vault is ~2k docs so a full KNN is cheap; sqlite-vec caps k at 4096.
+    const k = category ? Math.min(4096, this.getDocCount()) : limit;
+    const rows = this.db.prepare(`
       SELECT rowid as id, distance FROM docs_vec
       WHERE embedding MATCH ?
       ORDER BY distance
       LIMIT ?
-    `).all(queryEmbedding, limit); // queryEmbedding = Float32Array
+    `).all(queryEmbedding, k); // queryEmbedding = Float32Array
+    if (!category) return rows;
+    const inCategory = this.db.prepare("SELECT 1 FROM documents WHERE id = ? AND category = ?");
+    return rows.filter(r => inCategory.get(Number(r.id), category)).slice(0, limit);
   }
 
   // --- v8.0: USAGE TRACKING ---
@@ -220,6 +247,14 @@ class LongbrainDB {
     this.db.prepare("INSERT INTO usage_log (doc_id, signal_type) VALUES (?, ?)").run(docId, signalType);
   }
 
+  // v8.2: implicit signal — reading a file is the clearest "this was useful" signal we get
+  trackUsageByPath(relPath, signalType = "read") {
+    const doc = this.getDocumentByPath(String(relPath).replace(/\\/g, "/"));
+    if (!doc) return false;
+    this.trackUsage(doc.id, signalType);
+    return true;
+  }
+
   getMaxUsageCount() {
     const row = this.db.prepare("SELECT MAX(usage_count) as max_usage FROM documents").get();
     return row?.max_usage || 1;
@@ -227,7 +262,7 @@ class LongbrainDB {
 
   getDocumentWithUsage(id) {
     return this.db.prepare(`
-      SELECT *, julianday('now') - julianday(updated_at) as days_old
+      SELECT *, julianday('now') - julianday(COALESCE(NULLIF(doc_date, ''), updated_at)) as days_old
       FROM documents WHERE id = ?
     `).get(id);
   }

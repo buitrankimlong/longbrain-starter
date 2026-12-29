@@ -20,11 +20,13 @@
 ```
 longbrain/
 ├── mcp-server/            MCP server Node.js (31 tools) + SQLite (FTS5 + sqlite-vec)
-├── .claude/hooks/         4 hooks tự động
+├── .claude/hooks/         Hooks tự động
 │   ├── longbrain-context.js    UserPromptSubmit: tìm kiến thức liên quan, inject Never Again, gợi ý skill/agent
 │   ├── longbrain-pretool.js    PreToolUse: chặn/cảnh báo lệnh nguy hiểm (rm -rf /, reset --hard...)
 │   ├── longbrain-autosave.js   PostToolUse: tự lưu lệnh Bash phức tạp chạy thành công
-│   └── longbrain-stop-hook.js  Stop: đọc transcript, đúc kết bài học của phiên
+│   ├── longbrain-stop-hook.js  Stop: đọc transcript, đúc kết bài học của phiên
+│   ├── longbrain-autopilot-*.js  Chế độ tự làm (/tulam): làm tiếp tới khi xong, chặn lệnh nguy hiểm
+│   └── vault-*.js              Đồng bộ vault qua repo GitHub riêng tư (tắt mặc định)
 ├── .claude/agents/        15 agents (planner, code reviewers, deep-researcher, retrospective...)
 ├── AI Knowledge Build/    VAULT — bộ não của bạn (ban đầu trống)
 │   ├── 00-NEVER-AGAIN/    Lỗi nghiêm trọng, cảnh báo đỏ vĩnh viễn
@@ -54,10 +56,11 @@ Bộ cài sẽ (luôn backup `*.bak-<thời gian>` trước khi sửa, chạy l�
 1. `npm install` cho MCP server
 2. Tạo `.env` từ `.env.example`
 3. Chèn khối quy tắc Longbrain vào đầu `~/.claude/CLAUDE.md` (giữ nguyên nội dung cũ)
-4. Đăng ký 4 hooks vào `~/.claude/settings.json`
+4. Đăng ký hooks vào `~/.claude/settings.json`
 5. Đăng ký MCP server `longbrain` (scope user)
 6. Copy agents vào `~/.claude/agents` (không ghi đè agent trùng tên)
-7. Chạy smoke test
+7. Copy lệnh `/longbrain`, `/tulam` vào `~/.claude/commands`
+8. Chạy smoke test
 
 Sau đó **thoát hẳn và mở lại Claude Code**, gõ `/mcp` để thấy `longbrain` connected.
 
@@ -90,6 +93,8 @@ Bạn không cần nhớ tool nào — quy tắc trong `CLAUDE.md` khiến Claud
 
 | Bạn nói | Claude làm |
 |---|---|
+| `longbrain` (đúng một chữ, hoặc `/longbrain`) | rà cả phiên, lưu hết bài học, quyết định, tiến độ rồi báo bảng |
+| `tulam: <việc>` (hoặc `/tulam <việc>`) | làm liên tục tới khi xong, không hỏi lại; nhắn `dừng tự làm` để tắt |
 | "Bắt đầu dự án mới" | `init_project` + tìm kiến thức liên quan |
 | "Lưu bài học này lại" | `add_learning` kèm source code |
 | "Lỗi này không bao giờ được lặp lại" | `add_never_again` |
@@ -101,23 +106,52 @@ API key, mật khẩu: nói Claude dùng `add_credential` — được mã hoá 
 ## Gỡ cài đặt
 
 - Xoá khối giữa `<!-- LONGBRAIN:BEGIN -->` và `<!-- LONGBRAIN:END -->` trong `~/.claude/CLAUDE.md`
-- Xoá các hook có `longbrain-` trong `~/.claude/settings.json`
+- Xoá các hook trỏ tới `longbrain-*.js` và `vault-*.js` trong `~/.claude/settings.json`
+- Xoá `longbrain.md`, `tulam.md` trong `~/.claude/commands`
 - `claude mcp remove longbrain --scope user`
 
 ## Tuỳ chọn: SKILL-ROUTER
 
 Hook context có gợi ý skill theo nội dung tin nhắn (ví dụ `security-review`, `tdd-workflow`) và đọc từ `~/.claude/skills/ecc/<skill>/SKILL.md`. Muốn dùng đủ, cài bộ skills [everything-claude-code](https://github.com/affaan-m/everything-claude-code) vào `~/.claude/skills/ecc/`. Không cài thì gợi ý agent vẫn hoạt động.
 
-## Sao lưu bộ não
+## Chế độ tự làm (`tulam`)
 
-Vault là Markdown thuần, nên tạo một repo **private** của riêng bạn rồi push định kỳ:
+Dùng khi việc còn dài mà bạn không ngồi máy. Trước lần sửa đầu ở mỗi repo, hook chụp lại toàn bộ code rồi sang nhánh `tulam/<phiên>`, nhánh gốc của bạn giữ nguyên. Mỗi lần dừng nó tự commit, và **tự đẩy nhánh `tulam/…` lên GitHub nếu repo có remote** (không bao giờ đẩy `main`). Các lệnh xoá đệ quy, force push, `DROP`/`TRUNCATE`, deploy production bị chặn. Giới hạn 10 giờ hoặc 150 lượt làm tiếp. Rào chặn này giảm rủi ro chứ không thay cho sao lưu.
+
+## Cập nhật lên bản mới
 
 ```bash
-git remote set-url origin https://github.com/<bạn>/my-longbrain.git
-git add "AI Knowledge Build" && git commit -m "backup vault" && git push
+cd <thư mục longbrain>
+git pull                    # đã tách origin sang repo riêng thì: git pull starter main
+node scripts/install.js     # đăng ký lại hooks, lệnh; giữ nguyên vault và .env
 ```
 
-`.env`, `vault.key`, database đã được gitignore.
+Báo đụng độ ở file trong `AI Knowledge Build/` thì giữ bản của bạn: đó là dữ liệu của bạn, không phải mã.
+
+## Sao lưu và đồng bộ
+
+Vault là dữ liệu riêng của bạn. Tạo một repo **private** trên GitHub, rồi trỏ `origin` sang đó (repo mẫu đổi tên thành `starter`):
+
+```bash
+git remote rename origin starter
+git remote add origin https://github.com/<bạn>/my-longbrain.git
+git add -A && git commit -m "vault của tôi"
+git push -u origin main
+```
+
+Muốn tự đồng bộ sau mỗi lượt, và dùng chung vault giữa nhiều máy, thì thêm vào `.env`:
+
+```env
+LONGBRAIN_SYNC=1
+```
+
+Mặc định **tắt**. Khi bật, Longbrain vẫn từ chối đẩy nếu `origin` là repo mẫu, nếu repo đích đang **công khai**, hoặc nếu chưa kiểm tra được. API key nằm lẫn trong bài học được che trước khi commit. `.env`, `vault.key`, database đã được gitignore.
+
+## Chạy test
+
+```bash
+cd mcp-server && npm test
+```
 
 ## Tech stack
 

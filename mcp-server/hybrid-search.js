@@ -4,10 +4,16 @@
  * + Recency boost + Frequency boost + Intent-aware routing
  */
 "use strict";
-const { embedSingle } = require("./embeddings");
+const { embedQuery } = require("./embeddings");
+const { buildFtsQuery } = require("./text-utils");
+const { isAutoLearning } = require("./doc-meta");
 
-// Reciprocal Rank Fusion (k=60, standard from Cormack et al.)
-function rrfFusion(ftsResults, vecResults, k = 60) {
+// RRF k: 60 (paper default) makes scores almost flat (#1 = 1/61, #10 = 1/70), so ANY
+// boost reorders freely. k=10 keeps rank differences meaningful. Tuned with eval/search-eval.js.
+const RRF_K = 10;
+
+// Reciprocal Rank Fusion (Cormack et al.)
+function rrfFusion(ftsResults, vecResults, k = RRF_K) {
   const scores = new Map();
 
   ftsResults.forEach((r, idx) => {
@@ -51,27 +57,24 @@ function classifyQuery(query) {
   return "HYBRID";
 }
 
-// v8.0: 3-Factor Scoring
-// score = 0.5 * relevance_rrf + 0.3 * recency_boost + 0.2 * frequency_boost
-const RECENCY_DECAY = 0.023; // ln(2)/30 ≈ 0.023 → 30-day half-life
+// v8.2: relevance × bounded boosts (was an additive mix where recency could outweigh relevance)
+const RECENCY_HALF_LIFE_DAYS = 180; // lessons stay valid for months, not 30 days
+const RECENCY_BOOST = 0.3;          // newest doc gets at most +30%
+const FREQUENCY_BOOST = 0.15;       // most-used doc gets at most +15%
+const AUTO_LEARNING_FACTOR = 0.5;   // stop-hook dumps rank below curated knowledge
 
 function computeFinalScore(rrfScore, doc, maxUsage) {
-  // Normalize RRF to 0-1 range (max possible RRF ≈ 0.033 for k=60)
-  const relevance = Math.min(1.0, rrfScore / 0.033);
-
-  // Recency: exponential decay, 30-day half-life
-  const daysOld = doc.days_old || 0;
-  const recency = Math.exp(-RECENCY_DECAY * Math.max(0, daysOld));
-
-  // Frequency: normalized by max usage in vault
-  const frequency = maxUsage > 0 ? (doc.usage_count || 0) / maxUsage : 0;
-
-  return 0.5 * relevance + 0.3 * recency + 0.2 * frequency;
+  const daysOld = Math.max(0, doc.days_old || 0);
+  const recency = Math.exp(-Math.LN2 * daysOld / RECENCY_HALF_LIFE_DAYS);
+  const usage = doc.usage_count || 0;
+  const frequency = maxUsage > 0 ? Math.log1p(usage) / Math.log1p(maxUsage) : 0;
+  const quality = isAutoLearning(doc.content) ? AUTO_LEARNING_FACTOR : 1;
+  return rrfScore * (1 + RECENCY_BOOST * recency) * (1 + FREQUENCY_BOOST * frequency) * quality;
 }
 
 // Main search function with 3-factor ranking
 async function hybridSearch(db, query, options = {}) {
-  const { limit = 10, category = null, boostTags = null } = options;
+  const { limit = 10, category = null, boostTags = null, embed = embedQuery } = options;
   if (!query || !query.trim()) return { results: [], total: 0 };
   const strategy = classifyQuery(query);
 
@@ -79,13 +82,13 @@ async function hybridSearch(db, query, options = {}) {
   let vecResults = [];
 
   // Step 1: FTS5 search (always)
-  ftsResults = db.searchFTS(query, 100);
+  ftsResults = db.searchFTS(buildFtsQuery(query) || query, 100, category);
 
   // Step 2: Vector search (HYBRID only)
   if (strategy === "HYBRID") {
     try {
-      const queryEmbedding = await embedSingle(query);
-      vecResults = db.searchVector(queryEmbedding, 100);
+      const queryEmbedding = await embed(query);
+      vecResults = db.searchVector(queryEmbedding, 100, category);
     } catch (e) {
       process.stderr.write(`[Longbrain] Vector search failed, falling back to FTS: ${e.message}\n`);
     }
@@ -96,14 +99,14 @@ async function hybridSearch(db, query, options = {}) {
   if (vecResults.length === 0) {
     merged = ftsResults.map((r, idx) => ({
       id: Number(r.id),
-      rrf: 1 / (60 + idx + 1),
+      rrf: 1 / (RRF_K + idx + 1),
       fts_rank: idx + 1,
       vec_rank: null,
     }));
   } else if (ftsResults.length === 0) {
     merged = vecResults.map((r, idx) => ({
       id: Number(r.id),
-      rrf: 1 / (60 + idx + 1),
+      rrf: 1 / (RRF_K + idx + 1),
       fts_rank: null,
       vec_rank: idx + 1,
     }));
@@ -129,7 +132,7 @@ async function hybridSearch(db, query, options = {}) {
       }
     }
 
-    const finalScore = computeFinalScore(m.rrf, doc, maxUsage) + Math.min(0.15, tagBoost);
+    const finalScore = computeFinalScore(m.rrf, doc, maxUsage) * (1 + Math.min(0.15, tagBoost));
 
     results.push({
       id: m.id,
@@ -159,7 +162,7 @@ async function hybridSearch(db, query, options = {}) {
 
 // Quick FTS-only search (for hooks, fast path)
 function quickSearch(db, query, limit = 10) {
-  const ftsResults = db.searchFTS(query, limit);
+  const ftsResults = db.searchFTS(buildFtsQuery(query) || query, limit);
   return ftsResults.map(r => {
     const doc = db.getDocumentById(Number(r.id));
     return doc ? { id: r.id, path: doc.path, title: doc.title, category: doc.category } : null;

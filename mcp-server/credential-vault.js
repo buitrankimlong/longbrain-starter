@@ -10,8 +10,9 @@ const fs = require("fs");
 const path = require("path");
 const LB = require("./config");
 
-const VAULT_PATH = path.join(LB.CLAUDE_DIR, "credentials.vault.json");
-const KEY_PATH = path.join(LB.CLAUDE_DIR, "vault.key");
+// Kho khoá nằm cạnh vault đang dùng (AI_KNOWLEDGE_VAULT), không ghi lẫn giữa hai vault.
+const VAULT_PATH = path.join(LB.VAULT_ROOT, ".claude", "credentials.vault.json");
+const KEY_PATH = path.join(LB.VAULT_ROOT, ".claude", "vault.key");
 
 // --- Key Management ---
 

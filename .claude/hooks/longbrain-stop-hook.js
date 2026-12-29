@@ -17,6 +17,9 @@
 const fs   = require("fs");
 const path = require("path");
 const LB = require(path.join(__dirname, "..", "..", "mcp-server", "config"));
+const { saveCheckpoint } = require("./lib/checkpoint");
+const { summarizeSessionCached, heuristicTitle } = require("./lib/session-summary");
+const { redactSecrets, redactDeep } = require("./lib/redact-secrets");
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 const VAULT_DIR     = LB.VAULT_DIR;
@@ -169,13 +172,14 @@ function extractMessages(events) {
     const role = parsed.role || ev.type;
     const contentRaw = parsed.content;
 
+    // Secrets are masked here, at the source, so no file, checkpoint or LLM call sees them
     let contents = [];
     if (typeof contentRaw === "string") {
-      if (contentRaw.trim()) contents.push({ type: "text", text: contentRaw });
+      if (contentRaw.trim()) contents.push({ type: "text", text: redactSecrets(contentRaw) });
     } else if (Array.isArray(contentRaw)) {
       for (const c of contentRaw) {
         if (!c || !c.type) continue;
-        contents.push(c);
+        contents.push(redactDeep(c));
       }
     }
 
@@ -256,12 +260,17 @@ function isSessionWorthProcessing(events, messages) {
 // ─── Extractors ───────────────────────────────────────────────────────────────
 
 /** A. User Goals — 3 tin nhắn đầu của user */
+// Văn bản do IDE/harness chèn vào lượt user, không phải lời người dùng nói.
+// Từng lọt vào "Mục tiêu session" rồi thành tiêu đề rác ("<ide_opened_file>…", "[Image: original 2558x1498…")
+// và bị chèn vào context nhiều lần.
+const SYSTEM_TEXT = /^\s*(<ide_opened_file>|<ide_selection>|\[Image:|<task-notification>|<system-reminder>|<command-name>|<command-message>|<local-command|<user-prompt-submit-hook>|\[LONGBRAIN)/;
+
 function extractUserGoal(messages) {
   return messages
     .filter(m => m.role === "user")
     .slice(0, 3)
     .flatMap(m => m.contents
-      .filter(c => c.type === "text" && c.text && c.text.trim().length > 10)
+      .filter(c => c.type === "text" && c.text && c.text.trim().length > 10 && !SYSTEM_TEXT.test(c.text))
       .map(c => snippet(c.text, 200))
     )
     .filter(Boolean)
@@ -713,13 +722,15 @@ function formatItem(item) {
   return lines.join("\n");
 }
 
-function buildOutputFile({ allItems, userGoals, mcpCalls, fileChanges, sessionId, cwd }) {
+function buildOutputFile({ allItems, userGoals, mcpCalls, fileChanges, sessionId, cwd, title }) {
   const projectName = path.basename(cwd || "unknown");
   const ts = today();
   const sessionShort = (sessionId || "").substring(0, 8);
 
-  let md = `---\ntags: [auto-learning, longbrain]\ndate: ${ts}\nsession: ${sessionShort}\ncwd: ${cwd || ""}\n---\n\n`;
-  md += `# Auto-Learnings — ${projectName} — ${ts}\n\n`;
+  // v8.2: meaningful title (indexer uses frontmatter `title:`) instead of "<folder> <session-id>"
+  const safeTitle = String(title || `Phiên ${projectName} ${ts}`).replace(/"/g, "'");
+  let md = `---\ntitle: "${safeTitle}"\ntags: [auto-learning, longbrain]\ndate: ${ts}\nsession: ${sessionShort}\ncwd: ${cwd || ""}\n---\n\n`;
+  md += `# ${safeTitle}\n\n> Auto-learning — ${projectName} — ${ts}\n\n`;
   md += `> Session: \`${sessionShort}\` | Generated: ${nowTs()} | Items: ${allItems.length}\n\n`;
   md += "---\n\n";
 
@@ -762,72 +773,6 @@ function getOutputFilePath(sessionId, cwd) {
   return path.join(LEARNINGS_DIR, `${ts}-${projectName}-${sessionShort}.md`);
 }
 
-// ─── v8.1: LLM Session Summarizer ────────────────────────────────────────────
-
-/**
- * Gọi chat API OpenAI-compatible (mặc định gpt-4o-mini) để tóm tắt session thành structured data.
- * Timeout 15s, trả về null nếu fail.
- */
-function summarizeSessionWithLLM(sessionText) {
-  return new Promise((resolve) => {
-    let apiKey;
-    try {
-      const credVault = require(path.join(LB.MCP_DIR, "credential-vault"));
-      const cred = credVault.getCredential("embedding_api", "api_key");
-      apiKey = cred?.value;
-    } catch { /* fallback to env */ }
-    apiKey = LB.API_KEY || apiKey;
-    if (!apiKey) return resolve(null);
-
-    const https = require("https");
-    const truncated = sessionText.substring(0, 6000); // Giữ ngắn cho gpt-4o-mini
-    const data = JSON.stringify({
-      model: LB.CHAT_MODEL,
-      messages: [{
-        role: "system",
-        content: "Tóm tắt session làm việc thành JSON. Chỉ trả JSON, không markdown."
-      }, {
-        role: "user",
-        content: `Tóm tắt session này:\n\n${truncated}\n\nTrả JSON format:\n{"summary":"1-2 câu tóm tắt","key_decisions":["decision1"],"blockers":["blocker1"],"next_steps":["step1"],"technologies":["tech1"]}`
-      }],
-      max_tokens: 500,
-      temperature: 0.3,
-    });
-
-    const req = https.request({
-      hostname: LB.API_HOST,
-      path: "/v1/chat/completions",
-      method: "POST",
-      headers: {
-        "Authorization": "Bearer " + apiKey,
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(data),
-      },
-      timeout: 15000,
-    }, (res) => {
-      let body = "";
-      res.on("data", c => body += c);
-      res.on("end", () => {
-        try {
-          const json = JSON.parse(body);
-          const content = json.choices?.[0]?.message?.content || "";
-          // Extract JSON from response (handle markdown fences)
-          const jsonMatch = content.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            resolve(JSON.parse(jsonMatch[0]));
-          } else {
-            resolve(null);
-          }
-        } catch { resolve(null); }
-      });
-    });
-    req.on("error", () => resolve(null));
-    req.on("timeout", () => { req.destroy(); resolve(null); });
-    req.write(data);
-    req.end();
-  });
-}
-
 /**
  * Build plain text summary of session for LLM input
  */
@@ -844,6 +789,12 @@ function buildSessionTextForLLM(userGoals, allItems, mcpCalls, fileChanges) {
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
+// Cuối MỌI lượt (kể cả lối thoát sớm): commit vault, đẩy GitHub tối đa 10 phút/lần (lib/vault-sync.js).
+// Chỉ chạy khi người dùng bật LONGBRAIN_SYNC=1. syncVault chạy đồng bộ nên dùng được trong process.on("exit").
+process.on("exit", () => {
+  try { require("./lib/vault-sync").syncVault(LB.VAULT_ROOT); } catch { /* không chặn phiên */ }
+});
+
 async function main() {
   let input = "";
   process.stdin.setEncoding("utf-8");
@@ -857,6 +808,10 @@ async function main() {
   const cwd            = hookData.cwd             || "";
 
   if (!transcriptPath) process.exit(0);
+
+  // Đang TỰ LÀM giữa chừng → hoãn, chỉ lưu ở lần dừng cuối (tránh hàng trăm lượt LLM + auto-learning rác)
+  const { readState, isMidAutopilot, STATE_DIR } = require("./lib/autopilot");
+  if (isMidAutopilot(readState(STATE_DIR, sessionId), hookData.last_assistant_message)) process.exit(0);
 
   // 1. Parse transcript
   const events   = parseTranscript(transcriptPath);
@@ -897,54 +852,30 @@ async function main() {
     }
   } catch { process.exit(0); }
 
-  // 7. Write learning output
-  const outputPath = getOutputFilePath(sessionId, cwd);
-  const content    = buildOutputFile({ allItems, userGoals, mcpCalls, fileChanges, sessionId, cwd });
+  // 7. v8.2: LLM summary first (title for the learning file + checkpoint), cached per session
+  const projectName = path.basename(cwd || "unknown");
+  const sessionText = buildSessionTextForLLM(userGoals, allItems, mcpCalls, fileChanges);
+  const llmSummary = await summarizeSessionCached(sessionId || "unknown", sessionText);
+  const title = llmSummary?.title || heuristicTitle(userGoals, projectName, today());
 
+  // 8. Write learning output
+  const outputPath = getOutputFilePath(sessionId, cwd);
+  const content    = buildOutputFile({ allItems, userGoals, mcpCalls, fileChanges, sessionId, cwd, title });
   try {
     fs.writeFileSync(outputPath, content, "utf-8");
   } catch { /* ignore */ }
 
-  // 7b. v8.1: Sync new file into DB index (fixes weakness #4)
+  // 9. Sync into the DB index — awaited (process.exit used to cut the async embedding off)
+  await syncIntoIndex(outputPath);
+
+  // 10. Checkpoint (per-path key; not shown in shared roots — lib/checkpoint.js)
   try {
-    const dbPath = path.join(LB.MCP_DIR, "longbrain.db");
-    const { LongbrainDB } = require(path.join(LB.MCP_DIR, "db"));
-    const { indexSingleFile } = require(path.join(LB.MCP_DIR, "indexer"));
-    const { autoLinkDocument } = require(path.join(LB.MCP_DIR, "auto-link"));
-    const db = new LongbrainDB(dbPath);
-    const result = indexSingleFile(db, VAULT_DIR, outputPath);
-    if (result && result.then) {
-      // indexSingleFile is async — wait briefly
-      result.then(r => {
-        if (r && r.id) autoLinkDocument(db, r.id).catch(() => {});
-        setTimeout(() => db.close(), 2000);
-      }).catch(() => db.close());
-    } else {
-      db.close();
-    }
-  } catch (e) {
-    process.stderr.write(`[longbrain-stop-hook] DB sync error: ${e.message}\n`);
-  }
-
-  // 8. v8.1: Save session checkpoint with LLM summary
-  try {
-    const checkpointDir = path.join(LB.CLAUDE_DIR, "checkpoints");
-    if (!fs.existsSync(checkpointDir)) fs.mkdirSync(checkpointDir, { recursive: true });
-
-    const projectName = path.basename(cwd || "unknown");
-
-    // v8.1: Try LLM summarization for richer checkpoint
-    const sessionText = buildSessionTextForLLM(userGoals, allItems, mcpCalls, fileChanges);
-    let llmSummary = null;
-    try {
-      llmSummary = await summarizeSessionWithLLM(sessionText);
-    } catch { /* proceed without LLM summary */ }
-
-    const checkpoint = {
+    saveCheckpoint(cwd || "unknown", {
       session_id: sessionId,
       project: projectName,
       cwd: cwd,
       timestamp: new Date().toISOString(),
+      title,
       what_was_done: userGoals.slice(0, 5),
       bugs_fixed: bugItems.map(b => b.title || b.problem).slice(0, 5),
       decisions_made: decisionItems.map(d => d.title || d.decision).slice(0, 5),
@@ -952,7 +883,6 @@ async function main() {
       mcp_tools_used: mcpCalls.map(m => `${m.tool}: ${m.label}`).slice(0, 10),
       items_saved: allItems.length,
       learning_file: outputPath,
-      // v8.1: LLM-enriched fields
       ...(llmSummary && {
         summary: llmSummary.summary,
         key_decisions: llmSummary.key_decisions,
@@ -960,20 +890,35 @@ async function main() {
         next_steps: llmSummary.next_steps,
         technologies: llmSummary.technologies,
       }),
-    };
-
-    // Save as latest checkpoint for this project
-    const cpPath = path.join(checkpointDir, `${projectName}-latest.json`);
-    fs.writeFileSync(cpPath, JSON.stringify(checkpoint, null, 2), "utf-8");
-
-    // Also save timestamped copy
-    const cpDatePath = path.join(checkpointDir, `${today()}-${projectName}-${(sessionId||"").substring(0,8)}.json`);
-    fs.writeFileSync(cpDatePath, JSON.stringify(checkpoint, null, 2), "utf-8");
+    });
   } catch (e) {
-    process.stderr.write(`[longbrain-stop-hook] Checkpoint error: ${e.message}\n`);
+    process.stderr.write(`[longbrain-stop-hook] Checkpoint error: ${e.message}
+`);
   }
 
   process.exit(0);
+}
+
+const INDEX_DEADLINE_MS = 10000;
+async function syncIntoIndex(filePath) {
+  let db;
+  try {
+    const mcp = LB.MCP_DIR;
+    const { LongbrainDB } = require(path.join(mcp, "db"));
+    const { indexSingleFile } = require(path.join(mcp, "indexer"));
+    const { autoLinkDocument } = require(path.join(mcp, "auto-link"));
+    db = new LongbrainDB(path.join(mcp, "longbrain.db"));
+    const work = (async () => {
+      const r = await indexSingleFile(db, VAULT_DIR, filePath);
+      if (r && r.id) await autoLinkDocument(db, r.id).catch(() => {});
+    })();
+    await Promise.race([work, new Promise((res) => setTimeout(res, INDEX_DEADLINE_MS))]);
+  } catch (e) {
+    process.stderr.write(`[longbrain-stop-hook] DB sync error: ${e.message}
+`);
+  } finally {
+    try { db && db.db.close(); } catch { /* ignore */ }
+  }
 }
 
 main().catch(e => { process.stderr.write(`[longbrain-stop-hook] ${e.message}\n`); process.exit(0); });
