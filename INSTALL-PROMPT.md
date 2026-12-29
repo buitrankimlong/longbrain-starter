@@ -2,21 +2,18 @@
 
 Mở **Claude Code** (terminal, VS Code hoặc app desktop), ở thư mục nào cũng được, rồi dán nguyên khối dưới đây vào. AI sẽ tự kiểm tra máy, tải về, cài đặt và kiểm tra giúp bạn — bạn chỉ cần bấm "Allow" khi nó hỏi quyền.
 
-> Repo đang để private: trước khi dán, hãy chấp nhận lời mời vào repo trong email GitHub (hoặc tại https://github.com/notifications).
-
 ---
 
 ```text
 Hãy cài đặt hệ thống Longbrain (bộ nhớ dài hạn cho Claude Code) lên máy tôi, tự làm từ đầu đến cuối, chỉ hỏi tôi khi thật sự cần.
 
-Repo: https://github.com/buitrankimlong/longbrain-starter (private — tôi đã được mời)
+Repo: https://github.com/buitrankimlong/longbrain-starter
 
 Các bước:
 1. Kiểm tra máy có: git, Node.js >= 18 (`node -v`), và lệnh `claude`. Thiếu cái nào thì hướng dẫn tôi cài (hoặc tự cài nếu làm được bằng winget/brew/apt), rồi kiểm tra lại.
 2. Clone repo về một thư mục cố định, không bị xoá, đường dẫn KHÔNG có dấu tiếng Việt:
    - Windows: C:\longbrain
    - macOS/Linux: ~/longbrain
-   Nếu clone báo không có quyền: kiểm tra `gh auth status`; nếu chưa đăng nhập thì chạy `gh auth login` (hoặc nhắc tôi chấp nhận lời mời repo trên GitHub), rồi thử lại.
    Nếu thư mục đã tồn tại và là repo này → `git pull` thay vì clone.
 3. Đọc README.md của repo để hiểu hệ thống.
 4. Chạy bộ cài: `node scripts/install.js` trong thư mục repo. Bộ cài sẽ backup rồi tự cấu hình ~/.claude/CLAUDE.md, hooks trong ~/.claude/settings.json, MCP server "longbrain", agents, và chạy smoke test. Nó không xoá cấu hình cũ của tôi.
